@@ -44,7 +44,19 @@ SB="${SB:-/usr/local/bin/sing-box}"
 PY="$(command -v python3 || true)"
 [ -n "$PY" ] || { echo "ERROR: python3 not found" >&2; exit 1; }
 
-mkdir -p "$OUT_DIR"
+# 非 root 时安装 systemd 单元需要 sudo / When not root, sudo is used for the unit install
+[ "$(id -u)" -eq 0 ] && SUDO="" || SUDO="sudo"
+
+mkdir -p "$OUT_DIR" "$CERT_DIR"
+
+# 自签证书：缺失即生成；客户端开 skip-cert-verify 即可。
+# Self-signed cert: generated if missing; client sets skip-cert-verify.
+if [ ! -f "$CERT_DIR/cert.pem" ] || [ ! -f "$CERT_DIR/key.pem" ]; then
+  echo "==> 生成自签证书到 $CERT_DIR"
+  openssl ecparam -genkey -name prime256v9 -out "$CERT_DIR/key.pem"
+  openssl req -new -x509 -days 3650 -key "$CERT_DIR/key.pem" \
+    -out "$CERT_DIR/cert.pem" -subj "/CN=relay.local"
+fi
 
 WORKER="$WORKER" UUID="$UUID" NODES="$NODES" CF_HOST="$CF_HOST" \
 PORT_BASE="$PORT_BASE" CERT_DIR="$CERT_DIR" OUT_DIR="$OUT_DIR" \
@@ -98,7 +110,7 @@ echo "--- validate ---"
 "$SB" check -c "$OUT_DIR/config.json" && echo "CHECK_OK"
 
 if [ "$INSTALL" = "1" ]; then
-  cat > /etc/systemd/system/cf-relay.service <<UNIT
+  $SUDO tee /etc/systemd/system/cf-relay.service >/dev/null <<UNIT
 [Unit]
 Description=Cloudflare relay (multi-country egress)
 After=network-online.target
@@ -114,11 +126,11 @@ LimitNOFILE=65535
 [Install]
 WantedBy=multi-user.target
 UNIT
-  systemctl daemon-reload
-  systemctl enable cf-relay.service
-  systemctl restart cf-relay.service
+  $SUDO systemctl daemon-reload
+  $SUDO systemctl enable cf-relay.service
+  $SUDO systemctl restart cf-relay.service
   sleep 2
-  echo "service: $(systemctl is-active cf-relay.service)"
+  echo "service: $($SUDO systemctl is-active cf-relay.service)"
   ss -lntp 2>/dev/null | grep -oE ":$PORT_BASE|:$((PORT_BASE+1))" | sort -u | tr '\n' ' ' || true
   echo
 fi

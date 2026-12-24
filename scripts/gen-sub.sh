@@ -43,18 +43,52 @@ ANYTLS_SNI="hk.local"
 CF_TUNNEL_DOMAIN=""
 
 # --- relay lines  中转线路 ---
-# Format: "CC|PORT|Label(CN)|Label(EN)"
+# 端口必须与 setup-relay.sh 的 NODES 顺序、PORT_BASE 一致：
+# 第 1 个国家 = PORT_BASE，第 2 个 = PORT_BASE+1，依次类推。
+# Ports must match setup-relay.sh: country i -> PORT_BASE + i.
+#
+# 方式一（自动对齐，推荐）：只填 NODES，端口随 PORT_BASE 自动排。
+#   NODES="us:1.2.3.4 jp:5.6.7.8 sg:9.10.11.12"
+# 方式二（手写覆盖）：直接在 RELAYS 数组里写 "CC|PORT|中文|English"。
+PORT_BASE="${PORT_BASE:-20001}"
+NODES="${NODES:-}"
+
 RELAYS=(
-  "SG|20007|新加坡|Singapore"
-  "KR|20003|韩国 首尔|Korea Seoul"
-  "JP|20002|日本 东京|Japan Tokyo"
-  "US|20008|美国 洛杉矶|US Los Angeles"
-  "FR|20001|法国 巴黎|France Paris"
-  "DE|20005|德国 法兰克福|Germany Frankfurt"
-  "NL|20004|荷兰 阿姆斯特丹|Netherlands Amsterdam"
-  "CA|20006|加拿大 蒙特利尔|Canada Montreal"
+  # "SG|20007|新加坡|Singapore"
+  # "KR|20003|韩国 首尔|Korea Seoul"
+  # "JP|20002|日本 东京|Japan Tokyo"
+  # "US|20008|美国 洛杉矶|US Los Angeles"
+  # "FR|20001|法国 巴黎|France Paris"
+  # "DE|20005|德国 法兰克福|Germany Frankfurt"
+  # "NL|20004|荷兰 阿姆斯特丹|Netherlands Amsterdam"
+  # "CA|20006|加拿大 蒙特利尔|Canada Montreal"
 )
 # ====================================================================
+
+# 国家码 -> 中文名 / English label（未命中则用国家码本身）
+cc_label() {
+  local cc; cc="$(echo "$1" | tr 'A-Z' 'a-z')"
+  case "$cc" in
+    us) echo "美国|US" ;;        jp) echo "日本|Japan" ;;
+    kr) echo "韩国|Korea" ;;     sg) echo "新加坡|Singapore" ;;
+    de) echo "德国|Germany" ;;   fr) echo "法国|France" ;;
+    nl) echo "荷兰|Netherlands" ;; ca) echo "加拿大|Canada" ;;
+    hk) echo "香港|Hong Kong" ;; tw) echo "台湾|Taiwan" ;;
+    *) echo "$1|$1" ;;
+  esac
+}
+
+# 手写 RELAYS 为空时，从 NODES 自动生成，端口 = PORT_BASE + 序号
+if [ "${#RELAYS[@]}" -eq 0 ] && [ -n "$NODES" ]; then
+  i=0
+  for item in $NODES; do
+    cc="$(echo "${item%%:*}" | tr 'a-z' 'A-Z')"; port=$((PORT_BASE + i))
+    label="$(cc_label "$cc")"
+    zh="${label%%|*}"; en="${label##*|}"
+    RELAYS+=("$(printf '%s|%d|%s|%s' "$cc" "$port" "$zh" "$en")")
+    i=$((i + 1))
+  done
+fi
 
 TMPD="$(mktemp -d)"
 trap 'rm -rf "$TMPD"' EXIT

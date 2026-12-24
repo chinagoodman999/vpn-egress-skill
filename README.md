@@ -35,11 +35,12 @@ client → VPS (reality/hy2) → Worker (CF edge) → WS → ProxyIP (country X)
 ├── SKILL.md                    # 完整方法论，中英双语 / full methodology, bilingual
 ├── README.md
 ├── scripts/
-│   ├── probe-proxyip.sh        # 批量测 ProxyIP 的出口国家与可达性
-│   ├── setup-relay.sh          # 生成「一个端口 = 一个国家」的 relay 配置
-│   └── gen-sub.sh              # 生成 Clash/sing-box 订阅
+│   ├── probe-proxyip.sh        # 批量测 ProxyIP 的出口国家与可达性（支持复测轮数）
+│   ├── setup-relay.sh          # 生成「一个端口 = 一个国家」的 relay 配置（自签证书）
+│   └── gen-sub.sh              # 生成 Clash/sing-box 订阅（端口随 NODES 自动对齐）
 └── docs/
-    └── pitfalls.md             # 踩过的坑，逐条对照 / observed pitfalls
+    ├── pitfalls.md             # 踩过的坑，逐条对照 / observed pitfalls
+    └── verification.md        # 端到端验证命令集 / end-to-end verification
 ```
 
 ---
@@ -51,6 +52,7 @@ client → VPS (reality/hy2) → Worker (CF edge) → WS → ProxyIP (country X)
 ```bash
 WORKER=myapp.example.workers.dev \
 UUID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx \
+ROUNDS=3 \
   ./scripts/probe-proxyip.sh 45.63.62.4 8.219.185.66 45.38.190.39
 ```
 
@@ -59,10 +61,12 @@ UUID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx \
 ```
 45.63.62.4|loc=US|colo=LAX|gpt=200
 8.219.185.66|loc=SG|colo=SIN|gpt=200
+=== USABLE (gpt=200) ===
+45.63.62.4
 ```
 
-**只有 `gpt=200` 的才能用，且要复测 2–3 次确认出口不漂移。**
-Only `gpt=200` is usable, and re-test 2–3 times to rule out drift.
+**只有 `gpt=200` 的才能用，结尾 `USABLE` 清单即为可用项；`ROUNDS` 复测轮数默认 1，建议 2–3 次确认出口不漂移。**
+Only `gpt=200` is usable; the final `USABLE` list is the shortlist. `ROUNDS` defaults to 1; use 2–3 to rule out drift.
 
 ### 2. 部署 relay / Deploy the relay
 
@@ -79,13 +83,23 @@ One port per country; the client picks a country by port.
 
 ### 3. 生成订阅 / Generate the subscription
 
-编辑 `scripts/gen-sub.sh` 顶部的 CONFIG 区，然后：
+relay 段直接传 `NODES`（与 `setup-relay.sh` 一致），端口按 `PORT_BASE` 自动排好，两端对齐不用手改：
 
 ```bash
-VPS_IP=1.2.3.4 UUID=xxxxxxxx-... OUT=./sub.yaml ./scripts/gen-sub.sh
+VPS_IP=1.2.3.4 UUID=xxxxxxxx-... OUT=./sub.yaml \
+NODES="us:45.63.62.4 jp:8.219.185.66 sg:45.38.190.39" \
+  ./scripts/gen-sub.sh
 ```
 
-Edit the CONFIG block at the top of `scripts/gen-sub.sh`, then run as above.
+也可在脚本顶部 CONFIG 区手写 `RELAYS=( "CC|PORT|中文|English" )` 覆盖默认生成。
+You can instead hand-write `RELAYS=( "CC|PORT|中文|English" )` in the CONFIG block to override.
+
+---
+
+## 验证 / Verification
+
+逐层定位故障的命令集见 `docs/verification.md`：Worker 可达性 → ProxyIP 实测 → 绑定生效 → relay 落地国家 → 订阅与业务终验。
+Layer-by-layer commands live in `docs/verification.md`: Worker reachability → proxy probe → binding → relay country → subscription and final check.
 
 ---
 

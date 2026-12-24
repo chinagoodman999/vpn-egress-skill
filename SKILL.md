@@ -91,6 +91,36 @@ Diagnostic: test the same URL twice — once via hostname, once via `--resolve` 
 - A Cloudflare account with `workers.dev` subdomain enabled
 - A Cloudflare API token scoped to **Workers Scripts: Edit**
 
+### 3.1.1 凭据与变量清单 / Variables and credentials
+
+**中文**
+
+下面这些值由谁产生、填到哪里，先列清楚，避免脚本跑起来才发现缺凭据：
+
+| 变量 | 含义 | 来源 / 产生方式 | 填到哪里 |
+| --- | --- | --- | --- |
+| `ACCOUNT_ID` | Cloudflare 账号 ID | CF 控制台右侧栏 / 域名概览 | 改 Worker 绑定的 curl |
+| `CF_TOKEN` | Workers Scripts: Edit 权限 token | CF 控制台 My Profile → API Tokens | 同上 |
+| `WORKER` | Worker 域名，`<name>.<subdomain>.workers.dev` | 部署 Worker 后生成 | probe / setup-relay / gen-sub |
+| `UUID` | VLESS 识别码 | 可自生成 `cat /proc/sys/kernel/random/uuid`，或与主体系保持一致 | Worker 绑定、relay、订阅 |
+| `PROXYIP` | 可用出口 IP 列表 | `probe-proxyip.sh` 实测 `gpt=200` 的结果 | Worker 绑定 |
+| `CF_HOST` | 直连用的 CF 边缘 IP | `104.21.3.31` 等；VPS 侧直连 Worker 域名可省略 | probe / relay |
+| `PORT_BASE` | relay 起始端口 | 自定义，默认 20001；第 i 个国家 = base + i | setup-relay / gen-sub 必须一致 |
+
+**English**
+
+Where each value comes from and where it goes, listed up front:
+
+| Variable | Meaning | Source | Used in |
+| --- | --- | --- | --- |
+| `ACCOUNT_ID` | Cloudflare account ID | CF dashboard right rail / domain overview | binding-update curl |
+| `CF_TOKEN` | Workers Scripts: Edit token | CF dashboard → API Tokens | same |
+| `WORKER` | Worker domain `<name>.<subdomain>.workers.dev` | generated after deploying the Worker | probe / setup-relay / gen-sub |
+| `UUID` | VLESS ID | `cat /proc/sys/kernel/random/uuid`, or reuse your main one | Worker binding, relay, subscription |
+| `PROXYIP` | Usable exit IPs | `probe-proxyip.sh` results with `gpt=200` | Worker binding |
+| `CF_HOST` | CF edge IP for direct connect | e.g. `104.21.3.31`; optional on VPS side | probe / relay |
+| `PORT_BASE` | relay start port | default 20001; country i = base + i | setup-relay / gen-sub must match |
+
 ### 3.2 部署 Worker / Deploy the Worker
 
 **中文**
@@ -221,6 +251,38 @@ Key points:
 | Relay working | Every port yields a **distinct** `loc`, all `chatgpt` 200 |
 | Subscription | Node count = base + relay; all three groups non-empty |
 
+### 4.1 逐阶段验证命令 / Verification commands
+
+**中文**
+
+每一步都有可直接复制的 curl，按顺序跑，定位是哪一层坏了。完整命令集见 `docs/verification.md`。常用三条：
+
+```bash
+# 1. VPS 到 Worker 是否可达（在 VPS 上跑，不经过本地客户端）
+curl -o /dev/null -w '%{http_code}\n' https://<worker>.workers.dev/
+
+# 2. 某条 relay 链路落地国家（经对应 relay 端口走 socks5）
+curl -s -x socks5h://127.0.0.1:<relay_port> https://www.cloudflare.com/cdn-cgi/trace | grep -E '^(loc|colo)='
+
+# 3. 该出口能否开 ChatGPT（200 才算可用；403/401 即被地区封锁）
+curl -s -o /dev/null -w '%{http_code}\n' -x socks5h://127.0.0.1:<relay_port> https://chatgpt.com/
+```
+
+**English**
+
+Copy-pasteable curl for each stage, run in order to localize the broken layer. Full list in `docs/verification.md`. Common three:
+
+```bash
+# 1. VPS -> Worker reachability (on the VPS, not via local client)
+curl -o /dev/null -w '%{http_code}\n' https://<worker>.workers.dev/
+
+# 2. Exit country of a relay (via that relay's socks5 port)
+curl -s -x socks5h://127.0.0.1:<relay_port> https://www.cloudflare.com/cdn-cgi/trace | grep -E '^(loc|colo)='
+
+# 3. Can this exit open ChatGPT (200 usable; 403/401 = region blocked)
+curl -s -o /dev/null -w '%{http_code}\n' -x socks5h://127.0.0.1:<relay_port> https://chatgpt.com/
+```
+
 ---
 
 ## 5. 故障对照表 / Failure table
@@ -286,3 +348,57 @@ Key points:
 - Never commit UUIDs, passwords, or real IPs. All scripts here take them via arguments or environment variables.
 - The ProxyIP pool decays continuously — **treat it as consumable**: re-run the probe script periodically and replace failures.
 - If you expose the subscription endpoint publicly, put a random string in the path to avoid scanning.
+
+---
+
+## 8. 客户端兼容矩阵 / Client compatibility
+
+**中文**
+
+不同内核对协议支持不一，选客户端前先核对：
+
+| 协议 | mihomo / Clash Verge Rev | sing-box | Shadowrocket | 原版 Clash Premium |
+| --- | --- | --- | --- | --- |
+| VLESS + Reality + Vision | ✅ | ✅ | ✅ | ❌ |
+| VLESS + WS + TLS | ✅ | ✅ | ✅ | ✅ |
+| Hysteria2 | ✅ | ✅ | ✅ | ❌ |
+| AnyTLS | ✅（较新内核） | ✅ | ✅ | ❌ |
+
+- 本仓库 `gen-sub.sh` 产出 mihomo/clash.meta 格式；sing-box 客户端可直接导入对应 VLESS/hy2 节点，anytls 需较新内核。
+- 出口国家由 **relay 端口**决定，与客户端内核无关；换内核不改变选路逻辑。
+
+**English**
+
+| Protocol | mihomo / Clash Verge Rev | sing-box | Shadowrocket | Vanilla Clash Premium |
+| --- | --- | --- | --- | --- |
+| VLESS + Reality + Vision | ✅ | ✅ | ✅ | ❌ |
+| VLESS + WS + TLS | ✅ | ✅ | ✅ | ✅ |
+| Hysteria2 | ✅ | ✅ | ✅ | ❌ |
+| AnyTLS | ✅ (recent core) | ✅ | ✅ | ❌ |
+
+- `gen-sub.sh` emits mihomo/clash.meta format; sing-box clients import the VLESS/hy2 nodes directly, AnyTLS needs a recent core.
+- Exit country is chosen by **relay port**, independent of the client core; switching cores does not change routing.
+
+---
+
+## 9. 接入主代理体系 / Joining the main proxy setup
+
+**中文**
+
+本技能产出的 relay 节点可以并入你现有的代理编排，不必单独成网：
+
+1. **并入出口组**：把各国 relay 节点加入主体系的「GPT 专用 / 目标业务出口」组，组类型用 `fallback`，探测 URL 对齐业务域名（如 `https://chatgpt.com/`）。
+2. **组内顺序**：优先直连 VPS 出口 → 再加 relay 多国出口；relay 之间按可用度（`gpt=200`）排序。
+3. **不要把 relay 混进轻量聚合组**：港/美优选这类聚合组用轻量 204 探测即可，relay 是业务出口，探测目标应是业务站点。
+4. **端口对齐**：主体系引用的 relay 端口必须与 `setup-relay.sh` 的 `PORT_BASE` 顺序一致，否则会连到错误国家。
+5. **回写订阅**：relay 节点追加进主订阅生成脚本（不要手改订阅产物，否则定时任务会还原）。
+
+**English**
+
+Relay nodes produced here can be folded into your existing orchestration instead of standing alone:
+
+1. **Into an egress group**: add country relays to your "GPT-only / business egress" group, type `fallback`, probe URL aligned to the business domain (e.g. `https://chatgpt.com/`).
+2. **Group order**: direct VPS exits first, then multi-country relays; relays ordered by usability (`gpt=200`).
+3. **Keep relays out of lightweight aggregation groups**: HK/US preference groups use a light 204 probe; relays are business exits probed by the target site.
+4. **Port alignment**: relay ports referenced by the main setup must match `setup-relay.sh` `PORT_BASE` order, or you land in the wrong country.
+5. **Write back to the generator**: add relays to the main subscription generator (don't hand-edit the output, or a timer reverts it).

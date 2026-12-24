@@ -12,11 +12,13 @@
 #   UUID       required  VLESS UUID configured on the Worker         Worker 上的 UUID
 #   CF_HOST    optional  Cloudflare edge IP, default 104.21.3.31     直连用的 CF IP
 #   BATCH      optional  concurrency, default 4                      并发数
+#   ROUNDS     optional  retest rounds, default 1 (2-3 to rule drift) 复测轮数
 #   PORT_BASE  optional  first local socks port, default 19800       起始本地端口
 #   SB         optional  sing-box binary, default /usr/local/bin/sing-box
 #
 # Output / 输出:
 #   <ip>|loc=<CC>|colo=<FACILITY>|gpt=<HTTP_STATUS>
+#   结尾汇总 gpt=200 的可用清单 / a USABLE list is printed at the end
 #
 # A ProxyIP is only usable when gpt=200. Re-run 2-3 times to rule out drift.
 # 只有 gpt=200 才算可用；务必复测 2–3 次以排除出口漂移。
@@ -27,9 +29,11 @@ WORKER="${WORKER:-}"
 UUID="${UUID:-}"
 CF_HOST="${CF_HOST:-104.21.3.31}"
 BATCH="${BATCH:-4}"
+ROUNDS="${ROUNDS:-1}"
 PORT_BASE="${PORT_BASE:-19800}"
 SB="${SB:-/usr/local/bin/sing-box}"
 TAG="probe"
+RESULTS=""
 
 [ -n "$WORKER" ] || { echo "ERROR: WORKER is required" >&2; exit 1; }
 [ -n "$UUID" ]   || { echo "ERROR: UUID is required" >&2; exit 1; }
@@ -47,7 +51,7 @@ trap cleanup EXIT INT TERM
 # probe <local_socks_port> <proxyip>
 probe() {
   local port="$1" ip="$2"
-  local loc colo code
+  local loc colo code line
   loc=$(curl -s -x "socks5h://127.0.0.1:$port" --max-time 12 \
         https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null \
         | awk -F= '/^loc=/{printf "%s",$2}')
@@ -56,7 +60,9 @@ probe() {
         | awk -F= '/^colo=/{printf "%s",$2}')
   code=$(curl -s -o /dev/null -x "socks5h://127.0.0.1:$port" --max-time 18 \
         -w '%{http_code}' https://chatgpt.com/ 2>/dev/null)
-  echo "$ip|loc=${loc:-?}|colo=${colo:-?}|gpt=${code:-000}"
+  line="$ip|loc=${loc:-?}|colo=${colo:-?}|gpt=${code:-000}"
+  echo "$line"
+  RESULTS="$RESULTS$line"$'\n'
 }
 
 run_batch() {
@@ -92,14 +98,22 @@ JSON
 }
 
 total=$#
-idx=0
 args=("$@")
-echo "# WORKER=$WORKER  CF_HOST=$CF_HOST  BATCH=$BATCH  total=$total" >&2
+echo "# WORKER=$WORKER  CF_HOST=$CF_HOST  BATCH=$BATCH  ROUNDS=$ROUNDS  total=$total" >&2
 
-while [ "$idx" -lt "$total" ]; do
-  chunk=("${args[@]:$idx:$BATCH}")
-  run_batch "${chunk[@]}"
-  idx=$((idx + BATCH))
-  # brief pause so sockets are fully released / 稍作停顿，等端口释放
-  [ "$idx" -lt "$total" ] && sleep 2
+for round in $(seq 1 "$ROUNDS"); do
+  [ "$ROUNDS" -gt 1 ] && echo "# --- round $round/$ROUNDS ---" >&2
+  idx=0
+  while [ "$idx" -lt "$total" ]; do
+    chunk=("${args[@]:$idx:$BATCH}")
+    run_batch "${chunk[@]}"
+    idx=$((idx + BATCH))
+    [ "$idx" -lt "$total" ] && sleep 2
+  done
+  [ "$round" -lt "$ROUNDS" ] && sleep 3
 done
+
+# 汇总 gpt=200 的可用项（去重）/ Summarize usable (gpt=200) IPs, deduped
+echo
+echo "=== USABLE (gpt=200) ==="
+printf '%s\n' "$RESULTS" | grep 'gpt=200' | awk -F'|' '{print $1}' | sort -u || true
