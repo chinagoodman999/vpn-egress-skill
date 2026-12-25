@@ -164,6 +164,8 @@ Egress choice is independent of client core; switching cores does not change rou
 - 苹果 APNs / 服务网段、测速进程、下载测速域名、代理守护进程握手流量置顶直连；
 - 目标业务域走对应出口组。
 
+**组内节点的回源后端要一致**：上游动态优选池（provider）里的节点，即使 `server` 也是 CF 边缘 IP，其 UUID/SNI/Host/WS 路径回源到的是上游后端；不能只看 `server` 表象就混进某地区出口组——混进来等于把流量送到另一套后端。地区组里的隧道形态静态节点，应沿用自有隧道的 UUID/SNI/Host/path，只换边缘入口 IP。上游池节点单独放一个兜底组，按需引用。
+
 **客户端与订阅格式**（协议兼容之外，还要选对格式）：
 
 | 格式 | 适用客户端 | 特点 |
@@ -191,6 +193,8 @@ Failure tolerance: `max-failed-times` removes a node only after consecutive fail
 Rules:
 - APNs/network ranges, speed-test processes, download-test domains, proxy daemon handshakes go DIRECT on top;
 - business domains route to their egress group.
+
+**Nodes in a group must share the same egress backend**: nodes from an upstream dynamic pool (provider) may also show a CF edge IP as `server`, but their UUID/SNI/Host/WS path egresses to the upstream backend. Don't mix them into a regional egress group just because the `server` looks alike — that sends traffic to a different backend. Tunnel-style static nodes in a regional group keep the own-tunnel UUID/SNI/Host/path and only swap the edge entry IP. Keep upstream pool nodes in their own fallback group, referenced on demand.
 
 **Client & subscription formats** (beyond protocol compatibility):
 
