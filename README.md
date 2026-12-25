@@ -44,11 +44,11 @@ client → 传输层(自有 VPS 协议) → 出口层(直连 / 落地机 / 中�
 ## 通用主线（与具体出口方案无关）/ Mainline (transport-agnostic)
 
 1. **协议选型**：Reality / Hysteria2 / WS+TLS / AnyTLS / WARP 的取舍与客户端兼容矩阵，见 SKILL.md §2。
-2. **服务端要素**：端口规划、TLS 证书、systemd 常驻、防火墙/安全组、凭据随机生成不落盘，见 §3。
+2. **机器与服务端要素**：VPS 地区/原生 IP/架构选型、二进制 vs Docker、systemd 常驻、端口规划、TLS 证书、防火墙/安全组、凭据随机生成不落盘，见 §3。
 3. **分层解耦**：区分传输故障与出口故障，避免改错层，见 §4。
-4. **客户端编排**：select / url-test / fallback 组、探测目标分层、判死阈值、分流直连规则，见 §5。
+4. **客户端编排与格式**：select / url-test / fallback 组、探测目标分层、判死阈值、分流直连规则；Clash YAML / sing-box JSON / Shadowrocket URI 的适用与兼容，见 §5。
 5. **订阅生成**：两端端口对齐、随机路径鉴权、改生成脚本不改产物，见 §6。
-6. **端到端校验**：逐层探活 → 出口 IP/地区 → 业务终验，见 §7 与 `docs/verification.md`。
+6. **端到端校验与排查**：逐层探活 → 出口 IP/地区 → 业务终验；不通/握手失败/DNS 污染/403/订阅未变的决策顺序，见 §7 与 `docs/verification.md`。
 7. **安全红线**：凭据不入库、token 最小权限、出口池耗材定期复测，见 §8。
 
 ---

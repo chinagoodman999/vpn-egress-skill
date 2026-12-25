@@ -99,19 +99,21 @@ Client compatibility matrix:
 
 **中文**
 
-- **机器与架构**：Ubuntu/Debian amd64 为主；内存 1–2 GB 时批量探测要串行或分批，避免并发实例 OOM。
+- **机器选型**：地区要匹配目标业务（访问美国站选美西/美东，访问流媒体看解锁）；优先 KVM 虚拟化、原生非广播 IP；带宽按并发连接估，1–2 GB 内存批量探测要串行/分批，避免并发实例 OOM。
+- **架构自适应**：按 `uname -m` 选 amd64/arm64 二进制；下载对应 release 资产，不要在 ARM 机上套 x86 包。
+- **部署形态**：默认二进制 + systemd 常驻（`Restart=on-failure` / KeepAlive，开机自启，日志走 journald）；Docker 仅在需要隔离/一键迁移时用，注意端口映射与回环回源不能丢。
 - **端口规划**：各协议端口固定，写入防火墙与客户端模板；CDN/隧道回源走 127.0.0.1 本地端口。
 - **TLS 证书**：正规证书用于对外域名；自签证书可用于内部中转，客户端 `skip-cert-verify`。
-- **常驻**：systemd 单元（`Restart=on-failure` / KeepAlive），开机自启；日志走 journald。
 - **防火墙 / 安全组**：脚本只管本机 ufw/iptables；云厂商安全组需控制台另放端口。
 - **凭据**：UUID、密码、Reality 密钥对、shortId 留空由脚本随机生成，部署结尾回显；**不写进仓库、不写进客户端明文模板以外的地方**。
 
 **English**
 
-- **Box & arch**: Ubuntu/Debian amd64; on 1–2 GB, probe in batches/serial to avoid OOM.
+- **Box selection**: match the region to the target service (US sites → US west/east, streaming → unlocked regions); prefer KVM virtualization and native (not shared) IP; size bandwidth to concurrency; on 1–2 GB, probe in batches/serial to avoid OOM.
+- **Arch**: pick amd64/arm64 binaries by `uname -m`; download the matching release asset — don't install an x86 package on an ARM box.
+- **Packaging**: default to binary + systemd persistence (restart policy, boot autostart, journald logs); Docker only when isolation/portability matters, and keep port mapping and loopback return intact.
 - **Ports**: fixed per protocol, mirrored in firewall and client templates; CDN/tunnel return uses 127.0.0.1.
 - **TLS cert**: real cert for public domains; self-signed is fine for internal relay, client sets `skip-cert-verify`.
-- **Persistence**: systemd unit with restart policy, boot autostart; logs to journald.
 - **Firewall / SG**: scripts handle local ufw/iptables; cloud security groups are opened in the console.
 - **Credentials**: UUID, passwords, Reality keypair, shortId are generated randomly and echoed at the end; never committed to the repo.
 
@@ -162,6 +164,17 @@ Egress choice is independent of client core; switching cores does not change rou
 - 苹果 APNs / 服务网段、测速进程、下载测速域名、代理守护进程握手流量置顶直连；
 - 目标业务域走对应出口组。
 
+**客户端与订阅格式**（协议兼容之外，还要选对格式）：
+
+| 格式 | 适用客户端 | 特点 |
+| --- | --- | --- |
+| Clash / mihomo YAML | Clash Verge Rev、FlClash、mihomo 系 | 策略组/规则/探测表达力最强，桌面与 Android 主流 |
+| sing-box JSON | sing-box 内核各端 | 协议覆盖新（AnyTLS 等），组编排弱于 Clash |
+| Shadowrocket URI | Shadowrocket（iOS） | 单节点链接便捷，订阅仍以 YAML/JSON 下发 |
+
+- 同一套节点可生成多种格式；先确定主力客户端内核，再按其兼容矩阵选协议（见 §2）。
+- iOS 端无本地辅助进程，编排链路上不要引用本机 socks5/http 节点。
+
 **English**
 
 Group types:
@@ -178,6 +191,17 @@ Failure tolerance: `max-failed-times` removes a node only after consecutive fail
 Rules:
 - APNs/network ranges, speed-test processes, download-test domains, proxy daemon handshakes go DIRECT on top;
 - business domains route to their egress group.
+
+**Client & subscription formats** (beyond protocol compatibility):
+
+| Format | Clients | Notes |
+| --- | --- | --- |
+| Clash / mihomo YAML | Clash Verge Rev, FlClash, mihomo | Strongest groups/rules/probes; mainstream on desktop and Android |
+| sing-box JSON | sing-box clients | Newer protocol support (AnyTLS etc.), weaker group orchestration than Clash |
+| Shadowrocket URI | Shadowrocket (iOS) | Convenient single-node links; subscriptions still come as YAML/JSON |
+
+- One node set can be emitted in several formats; fix the main client core first, then pick protocols by the §2 matrix.
+- On iOS there are no local helper processes — don't reference a local socks5/http node in the chain.
 
 ---
 
@@ -211,6 +235,14 @@ Rules:
 
 本机客户端处于 TUN/全局模式时，本机 `curl --interface` 结果会被劫持到 utun，**要到 VPS 侧测**。
 
+**排查决策顺序**（先判层，再动手，避免改错层）：
+
+1. **端口不通 / 连不上**：先查服务端 systemd 状态、本机 ufw/iptables、云厂商安全组；都放行后再看协议本身。
+2. **握手失败 / 内核报错**：传输层或客户端内核不支持该协议（对照 §2 兼容矩阵），不是出口问题。
+3. **域名解析到假 IP、全部超时**：DNS 污染，走 VPS relay 或 `--resolve` 到真实 CF IP（见专题 A）。
+4. **握手通、普通站正常，业务站 403/401**：出口层被封，换出口节点/地区，不要回头改协议或重传。
+5. **订阅里节点 / 策略组没变**：手改了产物，改生成脚本并重跑（见 §6）。
+
 **English**
 
 Localize layer by layer; commands in `docs/verification.md`:
@@ -220,6 +252,14 @@ Localize layer by layer; commands in `docs/verification.md`:
 4. target returns 200, no block page.
 
 With the client in TUN/global mode, local `curl --interface` is hijacked into the utun — test from the VPS side.
+
+**Troubleshooting decision order** (identify the layer first, don't fix the wrong one):
+
+1. **Port unreachable / can't connect**: check server systemd status, local ufw/iptables, cloud security group; only then look at the protocol.
+2. **Handshake fails / core error**: transport layer or client core doesn't support the protocol (§2 matrix) — not an egress problem.
+3. **Domain resolves to a fake IP, all timeout**: DNS poisoning; use the VPS relay or `--resolve` to the real CF IP (Topic A).
+4. **Handshake OK, ordinary sites work, business site 403/401**: egress blocked — swap exit node/region, don't touch the protocol.
+5. **Nodes/groups unchanged in subscription**: output was edited by hand; fix the generator and re-run (§6).
 
 ---
 
