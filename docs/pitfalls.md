@@ -1,10 +1,12 @@
 # 踩过的坑 / Observed pitfalls
 
-按「现象 → 原因 → 处理」记录，中英对照。
+按「现象 → 原因 → 处理」记录，中英对照。标注 **[通用]** 的与具体出口方案无关；标注 **[专题 A]** 的属于 CF Worker + ProxyIP 多国出口链路。
+
+Generic pitfalls apply to any proxy setup; **[Topic A]** ones belong to the CF Worker multi-country egress chain.
 
 ---
 
-## 1. 改 Worker 绑定返回 10405
+## [专题 A] 1. 改 Worker 绑定返回 10405
 
 **现象**：`PUT .../workers/scripts/<name>/settings` 用 JSON body，返回 `10405 Method not allowed for this authentication scheme`。换成 `PUT .../bindings` 同样报错。
 
@@ -28,7 +30,7 @@ curl -X PATCH \
 
 ---
 
-## 2. ProxyIP 标注的国家会漂
+## [专题 A] 2. ProxyIP 标注的国家会漂
 
 **现象**：某个标注 SG 的 IP，首测确实解析到 `colo=SIN` 且 `gpt=200`，几小时后再测变成 `HKG`，全部 `403`。
 
@@ -42,7 +44,7 @@ curl -X PATCH \
 
 ---
 
-## 3. 本地直连 Worker 域名全部超时
+## [专题 A] 3. 本地直连 Worker 域名全部超时
 
 **现象**：客户端里所有 CF 节点都是 `000` 超时。
 
@@ -60,7 +62,7 @@ curl -s -o /dev/null -w '%{http_code}\n' --resolve "$WORKER:443:104.21.3.31" "ht
 
 ---
 
-## 4. 客户端处于 TUN 模式时本机测速全部失真
+## [通用] 4. 客户端处于 TUN 模式时本机测速全部失真
 
 **现象**：在 Mac 上 `curl --interface en0` 测出来的结果和实际完全不符，甚至国内 IP 也走代理。
 
@@ -72,7 +74,7 @@ curl -s -o /dev/null -w '%{http_code}\n' --resolve "$WORKER:443:104.21.3.31" "ht
 
 ---
 
-## 5. CentOS 7 的 Python 3.6 不支持 capture_output
+## [通用] 5. CentOS 7 的 Python 3.6 不支持 capture_output
 
 **现象**：`subprocess.run(..., capture_output=True)` 抛 `TypeError: __init__() got an unexpected keyword argument 'capture_output'`。
 
@@ -84,7 +86,7 @@ curl -s -o /dev/null -w '%{http_code}\n' --resolve "$WORKER:443:104.21.3.31" "ht
 
 ---
 
-## 6. 订阅改完几分钟后被还原
+## [通用] 6. 订阅改完几分钟后被还原
 
 **现象**：手动编辑订阅文件，跑得好好的，过几分钟又变回旧内容。
 
@@ -96,7 +98,7 @@ curl -s -o /dev/null -w '%{http_code}\n' --resolve "$WORKER:443:104.21.3.31" "ht
 
 ---
 
-## 7. 并发测 ProxyIP 把 SSH 打挂
+## [通用] 7. 并发测 ProxyIP 把 SSH 打挂
 
 **现象**：一次并发十几个 sing-box 实例做探测，SSH 会话被远端关闭（`Connection to ... closed by remote host`）。
 
@@ -108,7 +110,7 @@ curl -s -o /dev/null -w '%{http_code}\n' --resolve "$WORKER:443:104.21.3.31" "ht
 
 ---
 
-## 8. 两种 proxyip 子域只有一种能用
+## [专题 A] 8. 两种 proxyip 子域只有一种能用
 
 **现象**：拿 `<country>.proxyip.cmliussss.net` 当 ProxyIP 用，全部失败。
 
@@ -120,7 +122,7 @@ curl -s -o /dev/null -w '%{http_code}\n' --resolve "$WORKER:443:104.21.3.31" "ht
 
 ---
 
-## 9. 设置 PROXYIP 后内置兜底失效
+## [专题 A] 9. 设置 PROXYIP 后内置兜底失效
 
 **现象**：配置了 PROXYIP 后，原本随机池的轮换行为消失了。
 
@@ -132,7 +134,7 @@ curl -s -o /dev/null -w '%{http_code}\n' --resolve "$WORKER:443:104.21.3.31" "ht
 
 ---
 
-## 10. macOS 没有 timeout 命令
+## [通用] 10. macOS 没有 timeout 命令
 
 **现象**：脚本里写 `timeout 10 curl ...`，在 macOS 上报 command not found。
 

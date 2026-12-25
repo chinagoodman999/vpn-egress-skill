@@ -1,141 +1,302 @@
 ---
 name: vpn-egress-skill
-description: 搭建「本地 → 自有 VPS → Cloudflare Worker → ProxyIP」的多国出口代理链路，绕开按地区封锁的站点（如 chatgpt.com 对香港 IP 返回 403）。适用于自建代理已能连通但目标站点 403、需要在不增加 VPS 的情况下切换多个国家出口、或本地 DNS 被污染导致 Workers 域名直连超时的场景。Build a local→VPS→Cloudflare Worker→ProxyIP proxy chain for multi-country egress, to bypass region-blocked sites (e.g. chatgpt.com returning 403 on Hong Kong IPs).
+description: 帮 AI 规划并落地一套可用代理的通用技能：协议选型、VPS 服务端要素、传输层/出口层解耦、客户端编排、订阅生成、端到端校验与安全红线；内含可选专题「Cloudflare Worker + ProxyIP 多国出口」。General agent skill for planning and deploying a proxy: protocol choice, server-side essentials, transport/egress decoupling, client orchestration, subscription generation, verification and security; includes an optional CF Worker multi-country egress topic.
 ---
 
-# VPN Egress Skill · 多国出口中转 / Multi-Country Egress
+# 代理架设技能 / Proxy Setup Skill
 
-## 0. 这个技能解决什么问题 / What this skill solves
+## 0. 这个技能解决什么 / What this skill does
 
 **中文**
 
-一条代理链路要同时满足两件相互独立的事：
+从「一台海外 VPS」到「客户端能按业务需要选择出口」的完整方法论。AI 据此完成选型、部署、编排、校验、加固，而不是只套某一条现成中转链路。
 
-1. **传输层**：从受限网络能稳定连出去 —— 由代理协议（Reality / Hysteria2 / WS+TLS / AnyTLS）负责。
-2. **出口层**：落地 IP 不在目标服务封锁的地区 —— 由出口节点负责。
+核心判断框架：一条代理链路要同时满足两件相互独立的事——
 
-绝大多数「连上了但用不了」的故障，都是第二层坏了。典型症状：香港 VPS 的 Reality 秒连、YouTube 流畅，但 `chatgpt.com` 稳定 403。这不是线路问题，是 OpenAI 封香港 IP 段。
+1. **传输层**：从受限网络能稳定连出去，由代理协议负责。
+2. **出口层**：落地 IP 不在目标服务封锁的地区，由出口节点负责。
 
-本技能的核心是把这两层解耦：传输仍走你自己的 VPS，出口借 Cloudflare 的全球网络落到别的国家。
+绝大多数「连上了但用不了」的故障，坏的是第二层，不是第一层。
 
 **English**
 
-A proxy chain must satisfy two independent layers:
+A methodology that takes you from "an overseas VPS" to "a client that picks the right egress per use". The AI uses it to choose, deploy, orchestrate, verify and harden — not just copy one existing relay chain.
 
-1. **Transport** — you can connect out of a restricted network. Handled by the protocol (Reality / Hysteria2 / WS+TLS / AnyTLS).
-2. **Egress** — the exit IP is not in a region blocked by the target service. Handled by the exit node.
+Core framing: a chain satisfies two independent layers:
 
-Most "it connects but doesn't work" failures are layer 2. Classic symptom: a Hong Kong VPS reaches YouTube instantly over Reality, yet `chatgpt.com` returns a hard 403 — OpenAI blocks HK IP ranges.
+1. **Transport** — you can connect out of a restricted network, handled by the protocol.
+2. **Egress** — the exit IP is not in a region the target blocks, handled by the exit node.
 
-This skill decouples the two: transport stays on your own VPS, egress rides Cloudflare's global network into another country.
+Most "it connects but doesn't work" failures are layer 2, not layer 1.
 
 ---
 
-## 1. 核心机制 / Core mechanism
+## 1. 总体分层 / Layers
 
 **中文**
 
-三句话讲完：
-
-1. **Worker 是跑在 CF 边缘节点上的 JS**，它自己发请求时出口是 Cloudflare 的 IP，目标站点一眼认出是数据中心段。
-2. **ProxyIP 机制**：Worker 不直接访问目标，而是用 WebSocket 连到一个「ProxyIP」，让那台机器代它转发。所以 **出口国家 = ProxyIP 所在国家**。
-3. **path 覆盖出口**：节点 WS path 里写成 `/proxyip=1.2.3.4:443?ed=2560`，这一条连接就用指定的 ProxyIP。**一个 Worker 因此可以出多个国家，不必开多个 Worker。**
+| 层 | 职责 | 典型实现 |
+| --- | --- | --- |
+| 传输层 | 稳定连出、抗封锁 | Reality / Hysteria2 / WS+TLS / AnyTLS / WARP |
+| 出口层 | 落地地区达标 | VPS 直连、第二台落地机、中转出口（见专题 A） |
+| 编排层 | 按业务选路、健康检查 | Clash/mihomo 策略组、分流规则、探测 URL |
+| 客户端层 | 导入与兼容 | Clash Verge / sing-box / Shadowrocket 等订阅 |
 
 **English**
 
-Three sentences:
+| Layer | Job | Typical implementations |
+| --- | --- | --- |
+| Transport | Stable, censorship-resistant connect | Reality / Hysteria2 / WS+TLS / AnyTLS / WARP |
+| Egress | Land in an allowed region | Direct VPS, a second landing host, relay (Topic A) |
+| Orchestration | Per-business routing, health checks | Clash/mihomo groups, rules, probe URL |
+| Client | Import and compatibility | Clash Verge / sing-box / Shadowrocket subscriptions |
 
-1. **A Worker is JS running on a Cloudflare edge node.** Its own outbound requests carry Cloudflare IPs, which targets recognize as datacenter ranges.
-2. **The ProxyIP trick**: instead of fetching the target directly, the Worker opens a WebSocket to a "ProxyIP" and lets that host relay for it. **Exit country = ProxyIP country.**
-3. **Path overrides egress**: setting the node's WS path to `/proxyip=1.2.3.4:443?ed=2560` pins that connection to the given ProxyIP. **One Worker can therefore serve many countries — no need for multiple Workers.**
+---
 
-链路 / The chain:
+## 2. 协议选型 / Protocol choice
+
+**中文**
+
+| 协议 | 抗封锁 | 性能 | 适用场景 | 备注 |
+| --- | --- | --- | --- | --- |
+| VLESS + Reality + Vision | 强 | 高 | 主力直连，伪装成对真实大站的访问 | 需 Reality 密钥对、shortId |
+| Hysteria2 | 强（UDP/QUIC） | 高，弱网优 | 限速/丢包线路 | 密码 + 可选 obfs |
+| VLESS + WS + TLS | 中 | 中 | 套 CDF / 隧道回源，443 复用 | 配边缘域名与证书 |
+| AnyTLS | 中 | 中 | 较新内核兜底 | 客户端需较新内核 |
+| WARP（MASQUE/WireGuard） | — | 中 | 兜底出口、本地辅助组件 | 独立注册身份，非自建落地 |
+
+**客户端兼容矩阵**（选内核前先核对）：
+
+| 协议 | mihomo / Clash Verge Rev | sing-box | Shadowrocket | 原版 Clash Premium |
+| --- | --- | --- | --- | --- |
+| VLESS + Reality + Vision | ✅ | ✅ | ✅ | ❌ |
+| VLESS + WS + TLS | ✅ | ✅ | ✅ | ✅ |
+| Hysteria2 | ✅ | ✅ | ✅ | ❌ |
+| AnyTLS | ✅（较新内核） | ✅ | ✅ | ❌ |
+
+**English**
+
+| Protocol | Censorship resistance | Speed | Use case | Notes |
+| --- | --- | --- | --- | --- |
+| VLESS + Reality + Vision | Strong | High | Main direct link, camouflaged as a real site | Needs keypair + shortId |
+| Hysteria2 | Strong (UDP/QUIC) | High, weak-network friendly | Throttled/lossy links | Password + optional obfs |
+| VLESS + WS + TLS | Medium | Medium | Behind CDN / tunnel return, 443 reuse | Edge domain + cert |
+| AnyTLS | Medium | Medium | Recent-core fallback | Needs recent client core |
+| WARP (MASQUE/WireGuard) | — | Medium | Fallback egress, local helper | Separate identity, self-hosted landing |
+
+Client compatibility matrix:
+
+| Protocol | mihomo / Clash Verge Rev | sing-box | Shadowrocket | Vanilla Clash Premium |
+| --- | --- | --- | --- | --- |
+| VLESS + Reality + Vision | ✅ | ✅ | ✅ | ❌ |
+| VLESS + WS + TLS | ✅ | ✅ | ✅ | ✅ |
+| Hysteria2 | ✅ | ✅ | ✅ | ❌ |
+| AnyTLS | ✅ (recent core) | ✅ | ✅ | ❌ |
+
+---
+
+## 3. VPS 服务端要素 / Server-side essentials
+
+**中文**
+
+- **机器与架构**：Ubuntu/Debian amd64 为主；内存 1–2 GB 时批量探测要串行或分批，避免并发实例 OOM。
+- **端口规划**：各协议端口固定，写入防火墙与客户端模板；CDN/隧道回源走 127.0.0.1 本地端口。
+- **TLS 证书**：正规证书用于对外域名；自签证书可用于内部中转，客户端 `skip-cert-verify`。
+- **常驻**：systemd 单元（`Restart=on-failure` / KeepAlive），开机自启；日志走 journald。
+- **防火墙 / 安全组**：脚本只管本机 ufw/iptables；云厂商安全组需控制台另放端口。
+- **凭据**：UUID、密码、Reality 密钥对、shortId 留空由脚本随机生成，部署结尾回显；**不写进仓库、不写进客户端明文模板以外的地方**。
+
+**English**
+
+- **Box & arch**: Ubuntu/Debian amd64; on 1–2 GB, probe in batches/serial to avoid OOM.
+- **Ports**: fixed per protocol, mirrored in firewall and client templates; CDN/tunnel return uses 127.0.0.1.
+- **TLS cert**: real cert for public domains; self-signed is fine for internal relay, client sets `skip-cert-verify`.
+- **Persistence**: systemd unit with restart policy, boot autostart; logs to journald.
+- **Firewall / SG**: scripts handle local ufw/iptables; cloud security groups are opened in the console.
+- **Credentials**: UUID, passwords, Reality keypair, shortId are generated randomly and echoed at the end; never committed to the repo.
+
+---
+
+## 4. 传输层 / 出口层解耦 / Transport vs egress
+
+**中文**
+
+典型症状：香港 VPS 的 Reality 秒连、YouTube 流畅，但 `chatgpt.com` 稳定 403。这不是线路坏了，是落地 IP 段被目标封锁。
+
+判定顺序：
+1. 客户端能握手、能开普通站点 → 传输层正常；
+2. 目标业务站按地区 403/401 → 出口层问题；
+3. 换出口节点 / 换落地地区，**不要**回头改协议或重传传输层。
+
+出口选择与客户端内核无关；换内核不改变选路逻辑。
+
+**English**
+
+Classic symptom: a HK VPS connects instantly over Reality, YouTube is smooth, yet `chatgpt.com` returns a hard 403. The line is fine; the exit range is blocked.
+
+Diagnose in order:
+1. Handshake works, ordinary sites open → transport OK;
+2. Target business site returns regional 403/401 → egress problem;
+3. Swap exit node / landing region; **don't** touch the protocol or transport.
+
+Egress choice is independent of client core; switching cores does not change routing.
+
+---
+
+## 5. 客户端编排 / Client orchestration
+
+**中文**
+
+策略组类型：
+- `select`：手动固定；
+- `url-test`：按延迟自动挑；
+- `fallback`：连不上自动跳下一条，用于业务出口。
+
+探测目标分层（避免把外部站点波动算到节点头上）：
+- **业务出口组**：探测目标对齐业务域名，如 GPT 链路探 `https://chatgpt.com/`、Muse 链路探 `https://muse.ai`；
+- **聚合 / 池组**：用轻量 204，如 `https://cp.cloudflare.com/generate_204`。
+
+判死容错：`max-failed-times` 连续失败满阈值才摘除，不是一次超时就切；阈值越小切换越激进。
+
+分流规则要点：
+- 苹果 APNs / 服务网段、测速进程、下载测速域名、代理守护进程握手流量置顶直连；
+- 目标业务域走对应出口组。
+
+**English**
+
+Group types:
+- `select`: manual pin;
+- `url-test`: fastest by latency;
+- `fallback`: drop to next when unreachable, for business egress.
+
+Probe targets by layer:
+- **Business egress groups**: probe the business domain (GPT → `https://chatgpt.com/`, Muse → `https://muse.ai`);
+- **Aggregation / pool groups**: light 204, e.g. `https://cp.cloudflare.com/generate_204`.
+
+Failure tolerance: `max-failed-times` removes a node only after consecutive failures; lower threshold = more aggressive failover.
+
+Rules:
+- APNs/network ranges, speed-test processes, download-test domains, proxy daemon handshakes go DIRECT on top;
+- business domains route to their egress group.
+
+---
+
+## 6. 订阅生成 / Subscription generation
+
+**中文**
+
+- 产出 Clash/mihomo 或 sing-box 通用 YAML，节点与端口在服务端、客户端两端对齐。
+- 端口从同一份节点列表按起始端口自动排布，不靠手改两套。
+- 订阅端点暴露公网时，路径放一段随机串做鉴权；钥匙用常量时间比较 + 错误限流。
+- **永远改生成脚本，不改订阅产物**；有定时任务重跑生成器，手改产物会被还原。
+
+**English**
+
+- Emit Clash/mihomo or sing-box YAML; nodes and ports align on both server and client.
+- Ports derive from one node list by a base port, not two hand-maintained sets.
+- Exposed endpoints use a random path string; keys compared in constant time with failure throttling.
+- **Always edit the generator, never the output**; a timer regenerates it and reverts manual edits.
+
+---
+
+## 7. 端到端校验 / Verification
+
+**中文**
+
+逐层定位故障，命令集见 `docs/verification.md`：
+1. 服务端可达；
+2. 节点握手成功；
+3. 出口 IP / 归属地区正确；
+4. 目标业务站 200，不再返回地区封锁页。
+
+本机客户端处于 TUN/全局模式时，本机 `curl --interface` 结果会被劫持到 utun，**要到 VPS 侧测**。
+
+**English**
+
+Localize layer by layer; commands in `docs/verification.md`:
+1. server reachable;
+2. node handshake succeeds;
+3. exit IP / region correct;
+4. target returns 200, no block page.
+
+With the client in TUN/global mode, local `curl --interface` is hijacked into the utun — test from the VPS side.
+
+---
+
+## 8. 安全红线 / Security red lines
+
+- 真实 IP、UUID、密码、私钥、订阅 token、隧道域名、SSH 私钥路径**不得**提交仓库；脚本全部经参数 / 环境变量注入。
+- Cloudflare / 面板 Token 用完即删，或最小权限 + 过期时间。
+- 出口 IP 池是耗材，会持续失效，定期重跑探测、换掉死节点。
+- 订阅链接不要贴到公开群/仓库；旧 token 作废后立即轮换。
+
+**English**
+
+- Never commit real IPs, UUIDs, passwords, private keys, subscription tokens, tunnel domains, SSH key paths; scripts take them via args/env.
+- Scoped/short-lived CF or panel tokens; delete after use.
+- Egress IP pools decay — re-probe periodically and drop failures.
+- Don't share subscription links publicly; rotate old tokens immediately.
+
+---
+
+# 专题 A：Cloudflare Worker + ProxyIP 多国出口 / Topic A: CF Worker multi-country egress
+
+> 可选进阶方案：当直连 VPS 的落地地区被封，借 Cloudflare 全球网络落到别的国家。以下脚本与坑点只属于本专题。
+> Optional advanced topic: ride Cloudflare's global network into another country when the direct VPS region is blocked. The scripts and pitfalls below belong to this topic only.
+
+## A.1 机制 / Mechanism
+
+**中文**
+
+1. **Worker 是跑在 CF 边缘的 JS**，自身出口是 Cloudflare IP，目标一眼认出是数据中心段。
+2. **ProxyIP 机制**：Worker 不直连目标，而是用 WebSocket 连到一个 ProxyIP 代转；**出口国家 = ProxyIP 所在国家**。
+3. **path 覆盖出口**：节点 WS path 写成 `/proxyip=1.2.3.4:443?ed=2560`，这条连接就用指定 ProxyIP；**一个 Worker 可出多个国家，不必开多个 Worker**。
 
 ```
 client → VPS (reality/hy2) → Worker (CF edge) → WS → ProxyIP (country X) → target
 ```
 
----
+**English**
 
-## 2. 为什么必须有中转层 / Why the relay layer is mandatory
+1. A Worker is JS on a CF edge node; its own outbound is a Cloudflare IP, recognized as datacenter range.
+2. **ProxyIP**: the Worker opens a WS to a ProxyIP that relays; **exit country = ProxyIP country**.
+3. **Path override**: WS path `/proxyip=1.2.3.4:443?ed=2560` pins that connection; **one Worker serves many countries**.
+
+```
+client → VPS (reality/hy2) → Worker (CF edge) → WS → ProxyIP (country X) → target
+```
+
+## A.2 为什么需要中转层 / Why a relay layer
 
 **中文**
 
-如果客户端直接连 `<worker>.<subdomain>.workers.dev`，在 DNS 被污染的网络里会解析到假 IP（实测可解析出 `50.117.117.42` 这类地址），结果全部超时（`000`）。同一时刻用 `--resolve` 强制指向真实 CF IP，立刻返回 200。
+直连 `<worker>.<subdomain>.workers.dev` 在 DNS 被污染的网络里会解析到假 IP（实测可出 `50.117.117.42`），全部超时；用 `--resolve` 强制真实 CF IP 立刻 200。所以必须让一台 DNS 干净的机器（VPS）去连 Worker：`本地 → VPS（IP 直连，不走域名解析）→ Worker → ProxyIP`。
 
-所以必须让**一台 DNS 干净的机器**去连 Worker。这就是 VPS 上的 relay 层：**本地 → VPS（IP 直连，不走域名解析）→ Worker → ProxyIP**。
-
-判定方法：对同一 URL 分别测「走域名」和「走 `--resolve` 强制真 IP」。前者失败后者成功，即可确认是 DNS 污染而非线路问题。
+判定：同一 URL 分别测「走域名」和「`--resolve` 强制真 IP」，前者失败后者成功，即 DNS 污染。
 
 **English**
 
-Connecting the client straight to `<worker>.<subdomain>.workers.dev` fails on a poisoned resolver — it resolves to a fake IP (e.g. `50.117.117.42`) and every request times out (`000`). Forcing the real CF IP with `--resolve` returns 200 instantly.
+Connecting straight to `<worker>.<subdomain>.workers.dev` fails on a poisoned resolver (fake IP such as `50.117.117.42`, all timeout); `--resolve` to the real CF IP returns 200 instantly. A clean-DNS machine (the VPS) must reach the Worker: `client → VPS (raw IP) → Worker → ProxyIP`.
 
-So a **machine with clean DNS** must be the one reaching the Worker. That is the relay layer on your VPS: **client → VPS (raw IP, no domain resolution) → Worker → ProxyIP**.
+Diagnostic: hostname fails, `--resolve` succeeds ⇒ DNS poisoning.
 
-Diagnostic: test the same URL twice — once via hostname, once via `--resolve` to the real IP. Hostname fails, `--resolve` succeeds ⇒ DNS poisoning, not a broken line.
+## A.3 凭据与变量 / Variables
 
----
-
-## 3. 执行步骤 / Procedure
-
-### 3.1 前置条件 / Prerequisites
-
-**中文**
-- 一台海外 VPS（本技能假设已有可用协议，如 Reality 或 Hysteria2）
-- 一个 Cloudflare 账号 + 已启用的 `workers.dev` 子域
-- Cloudflare API Token，权限 **Workers Scripts: Edit**
-
-**English**
-- An overseas VPS with a working protocol (Reality / Hysteria2)
-- A Cloudflare account with `workers.dev` subdomain enabled
-- A Cloudflare API token scoped to **Workers Scripts: Edit**
-
-### 3.1.1 凭据与变量清单 / Variables and credentials
-
-**中文**
-
-下面这些值由谁产生、填到哪里，先列清楚，避免脚本跑起来才发现缺凭据：
-
-| 变量 | 含义 | 来源 / 产生方式 | 填到哪里 |
+| 变量 | 含义 | 来源 | 填到哪里 |
 | --- | --- | --- | --- |
-| `ACCOUNT_ID` | Cloudflare 账号 ID | CF 控制台右侧栏 / 域名概览 | 改 Worker 绑定的 curl |
-| `CF_TOKEN` | Workers Scripts: Edit 权限 token | CF 控制台 My Profile → API Tokens | 同上 |
-| `WORKER` | Worker 域名，`<name>.<subdomain>.workers.dev` | 部署 Worker 后生成 | probe / setup-relay / gen-sub |
-| `UUID` | VLESS 识别码 | 可自生成 `cat /proc/sys/kernel/random/uuid`，或与主体系保持一致 | Worker 绑定、relay、订阅 |
-| `PROXYIP` | 可用出口 IP 列表 | `probe-proxyip.sh` 实测 `gpt=200` 的结果 | Worker 绑定 |
-| `CF_HOST` | 直连用的 CF 边缘 IP | `104.21.3.31` 等；VPS 侧直连 Worker 域名可省略 | probe / relay |
-| `PORT_BASE` | relay 起始端口 | 自定义，默认 20001；第 i 个国家 = base + i | setup-relay / gen-sub 必须一致 |
+| `ACCOUNT_ID` | CF 账号 ID | CF 控制台概览 | Worker 绑定 curl |
+| `CF_TOKEN` | Workers Scripts: Edit token | CF → API Tokens | 同上 |
+| `WORKER` | Worker 域名 | 部署后生成 | probe / relay / sub |
+| `UUID` | VLESS 识别码 | `cat /proc/sys/kernel/random/uuid` | Worker 绑定、relay、订阅 |
+| `PROXYIP` | 可用出口 IP | 探测脚本 `gpt=200` 结果 | Worker 绑定 |
+| `CF_HOST` | 直连用 CF 边缘 IP | 如 `104.21.3.31`，VPS 侧可省 | probe / relay |
+| `PORT_BASE` | relay 起始端口 | 默认 20001；第 i 国 = base + i | setup-relay / gen-sub 一致 |
 
-**English**
-
-Where each value comes from and where it goes, listed up front:
-
-| Variable | Meaning | Source | Used in |
-| --- | --- | --- | --- |
-| `ACCOUNT_ID` | Cloudflare account ID | CF dashboard right rail / domain overview | binding-update curl |
-| `CF_TOKEN` | Workers Scripts: Edit token | CF dashboard → API Tokens | same |
-| `WORKER` | Worker domain `<name>.<subdomain>.workers.dev` | generated after deploying the Worker | probe / setup-relay / gen-sub |
-| `UUID` | VLESS ID | `cat /proc/sys/kernel/random/uuid`, or reuse your main one | Worker binding, relay, subscription |
-| `PROXYIP` | Usable exit IPs | `probe-proxyip.sh` results with `gpt=200` | Worker binding |
-| `CF_HOST` | CF edge IP for direct connect | e.g. `104.21.3.31`; optional on VPS side | probe / relay |
-| `PORT_BASE` | relay start port | default 20001; country i = base + i | setup-relay / gen-sub must match |
-
-### 3.2 部署 Worker / Deploy the Worker
+## A.4 部署 Worker 与绑定 / Deploy & bind
 
 **中文**
 
-用 edgetunnel 类脚本（`cmliu/edgetunnel`）上传为 Worker，记下生成的域名，形如 `<name>.<subdomain>.workers.dev`。
-
-**English**
-
-Upload an edgetunnel-style script (`cmliu/edgetunnel`) as a Worker; note the resulting `<name>.<subdomain>.workers.dev`.
-
-### 3.3 写入 UUID 和 PROXYIP / Set UUID and PROXYIP
-
-**中文**
-
-这是最容易卡住的一步。**JSON body 会返回 10405 "Method not allowed for this authentication scheme"**，必须用 `PATCH` + `multipart/form-data`，表单字段名 `settings`，值是完整的 bindings JSON 字符串。
+用 edgetunnel 类脚本（`cmliu/edgetunnel`）上传为 Worker，记下域名。绑定 UUID/PROXYIP 最容易卡住：**JSON body 会返回 10405**，必须用 `PATCH` + `multipart/form-data`，表单字段名 `settings`，值是完整 bindings JSON 字符串。
 
 ```bash
 curl -X PATCH \
@@ -147,258 +308,95 @@ curl -X PATCH \
       ]}'
 ```
 
-- `PROXYIP` 支持多值，分隔符是**逗号、空格、换行、引号**均可。
-- **一旦设置了 PROXYIP，内置的默认反代池就不再兜底。**
-- 漏写 `UUID` 会被一起冲掉，必须两个 binding 都带上。
+- `PROXYIP` 多值分隔符逗号/空格/换行/引号均可；
+- **一旦设置 PROXYIP，内置默认反代池不再兜底**；
+- 漏写 `UUID` 会被一起冲掉，两个 binding 都要带。
 
 **English**
 
-This is the step that trips everyone up. **A JSON body returns 10405 "Method not allowed for this authentication scheme".** Use `PATCH` with `multipart/form-data`, form field name `settings`, value being the full bindings JSON string (see the curl above).
+Upload an edgetunnel-style script as a Worker. Binding trips everyone: **JSON body returns 10405**; use `PATCH` + `multipart/form-data`, field `settings`, value = full bindings JSON string (curl above).
 
-- `PROXYIP` accepts multiple values, separated by comma / space / newline / quotes.
-- **Once PROXYIP is set, the built-in fallback pool is disabled.**
-- Omitting `UUID` wipes it — always send both bindings.
+- `PROXYIP` accepts comma/space/newline/quotes;
+- **once PROXYIP is set, the built-in fallback pool is disabled**;
+- omitting `UUID` wipes it — send both.
 
-### 3.4 探测 ProxyIP（最关键的一步）/ Probe ProxyIPs (the critical step)
+## A.5 探测 ProxyIP / Probe ProxyIPs
 
 **中文**
 
-列表上标注的国家**不可信**，出口会漂移。实测过的两个例子：
-
-- 某 IP 标注 SG，首测确为 SIN，数小时后**稳定漂到 HKG**，全部 403。
-- 某 IP 标注 CA，单独测在 EWR（美国），接入 relay 后变成 YUL（加拿大），与另一个节点重复。
-
-原因：这类 IP 往往是 Anycast 或后端出口不固定，CF 回源时会落到不同机房。
-
-因此每个候选必须实测三个值：**`loc`（出口国家）、`colo`（落地机房）、`chatgpt` 状态码**。只有 `gpt=200` 才算可用，并且**必须复测 2–3 次确认不漂移**。
-
-用 `scripts/probe-proxyip.sh` 批量测。
+公开列表标注的国家**不可信**，出口会漂移（标注 SG 漂到 HKG、标注 CA 接入后变 YUL 都实测过）。每个候选实测三值：`loc`（国家）、`colo`（机房）、`chatgpt` 状态码；只有 `gpt=200` 可用，**复测 2–3 次**确认不漂移。用 `scripts/probe-proxyip.sh` 批量测。
 
 **English**
 
-Country labels in public lists are **not trustworthy** — egress drifts. Two observed cases:
+Labels drift (SG→HKG, CA→YUL observed). Measure `loc` + `colo` + `chatgpt` status; only `gpt=200` counts, re-test 2–3 times. Use `scripts/probe-proxyip.sh`.
 
-- An IP labeled SG tested SIN at first, then **drifted to HKG** hours later and returned 403 for everything.
-- An IP labeled CA tested EWR (US) standalone, but became YUL (Canada) once inside the relay, duplicating another node.
-
-Cause: such IPs are often Anycast or have unstable backend egress, so CF's WS return path may land in different facilities.
-
-Every candidate must be measured on three values: **`loc` (exit country), `colo` (facility), `chatgpt` status**. Only `gpt=200` counts, and **re-test 2–3 times to rule out drift**.
-
-Use `scripts/probe-proxyip.sh` for batch testing.
-
-### 3.5 部署 relay 层 / Deploy the relay layer
+## A.6 部署 relay 层 / Deploy relay
 
 **中文**
 
-VPS 上用 sing-box 起 N 个 vless inbound（每个绑一个端口），每个 inbound 路由到一个独立 outbound，outbound 都指向同一个 Worker，区别只在 path 里的 `proxyip=`。
+VPS 上用 sing-box 起 N 个 vless inbound（一端口一个），各路由到独立 outbound，都指向同一 Worker，区别只在 path 的 `proxyip=`。
 
-要点：
-- inbound 用 TLS，证书可自签，客户端开 `skip-cert-verify`
-- **不要用一个 inbound + 多个 outbound 靠分流规则切换** —— 客户端无法控制选哪条；必须做到「一个端口 = 一个国家」，让客户端用端口选国家
-- 内存紧张的小机器（1–2 GB）批量测试时**串行或分批**，并发十几个 sing-box 实例会 OOM
+- inbound 用 TLS，自签证书即可，客户端 `skip-cert-verify`；
+- **不要一个 inbound + 多 outbound 靠规则切换**——客户端选不到；必须「一端口 = 一国家」，靠端口选国家；
+- 小内存机器串行/分批，并发十几个实例会 OOM。
 
 用 `scripts/setup-relay.sh` 生成配置。
 
 **English**
 
-On the VPS, run N vless inbounds (one port each) with sing-box; each inbound routes to its own outbound, all pointing at the same Worker, differing only in the `proxyip=` inside the path.
+Run N vless inbounds (one port each) in sing-box; each routes to its own outbound to the same Worker, differing only in `proxyip=` path.
 
-Key points:
-- Inbound uses TLS; a self-signed cert is fine, client sets `skip-cert-verify`.
-- **Do not use one inbound with several outbounds and routing rules** — the client cannot choose. Enforce **"one port = one country"** so the client selects by port.
-- On small machines (1–2 GB), **batch or serialize** probes; a dozen concurrent sing-box instances will OOM.
+- TLS inbound, self-signed cert fine, `skip-cert-verify`;
+- **never one inbound + several outbounds with rules** — the client can't choose; enforce "one port = one country";
+- serialize on small boxes; concurrent instances OOM.
 
-### 3.6 生成订阅 / Generate the subscription
+Use `scripts/setup-relay.sh`.
 
-**中文**
+## A.7 生成订阅 / Generate subscription
 
-`scripts/gen-sub.sh` 把「基础线路 + relay 线路」合并成一份 Clash/sing-box 通用 YAML，带三个策略组：
+`scripts/gen-sub.sh` 合并基础线路 + relay 线路，带三个策略组：`手动选择`(select)、`自动选择`(url-test)、`GPT 专用`(fallback，探测 URL 直接用 `https://chatgpt.com/`，目标站点本身做健康检查)。
 
-- `手动选择`（select）—— 固定走某条
-- `自动选择`（url-test）—— 按延迟自动挑
-- `GPT 专用`（fallback）—— 探测 URL 直接用 `https://chatgpt.com/`，**用目标站点本身做健康检查**，连不上就自动跳下一条
+## A.8 配套脚本 / Scripts
 
-**English**
+| 脚本 | 作用 |
+| --- | --- |
+| `scripts/probe-proxyip.sh` | 批量测 ProxyIP 出口国家与可达性，支持复测轮数，结尾汇总 `gpt=200` 清单 |
+| `scripts/setup-relay.sh` | 生成「一端口 = 一国家」的 sing-box relay 配置（自签证书、systemd 安装） |
+| `scripts/gen-sub.sh` | 生成 Clash/sing-box 订阅，端口从 NODES/PORT_BASE 自动对齐 |
 
-`scripts/gen-sub.sh` merges base lines and relay lines into one Clash/sing-box compatible YAML with three groups:
+## A.9 并入主体系 / Join the main setup
 
-- `手动选择` / Manual select — pin a specific node
-- `自动选择` / Auto (url-test) — pick the fastest
-- `GPT 专用` / GPT-only (fallback) — probe URL is `https://chatgpt.com/` itself, so **the target site doubles as the health check**
+1. relay 节点加入业务出口组（`fallback`，探测 URL 对齐业务域名）；
+2. 组内顺序：直连 VPS 出口优先，再加 relay 多国出口；relay 按可用度排序；
+3. 不要把 relay 混进轻量聚合组；
+4. 主体系引用的 relay 端口必须与 `PORT_BASE` 顺序一致；
+5. 节点回写主订阅生成脚本，不手改产物。
 
 ---
 
-## 4. 校验点 / Checkpoints
-
-**中文**
-
-| 阶段 | 通过标准 |
-| --- | --- |
-| 基础线路 | 客户端能连上，`curl ipinfo.io` 显示 VPS 的 IP |
-| Worker 可达 | VPS 上 `curl -o /dev/null -w '%{http_code}' https://<worker>.workers.dev/` 返回 200 |
-| ProxyIP 可用 | `loc` 为目标国家，`chatgpt` 返回 200，且复测 3 次一致 |
-| relay 生效 | 每个端口都能出**不同**的 `loc`，且 `chatgpt` 全 200 |
-| 订阅 | 节点数 = 基础 + relay，三个组都非空 |
-
-**English**
-
-| Stage | Pass criterion |
-| --- | --- |
-| Base line | Client connects; `curl ipinfo.io` shows the VPS IP |
-| Worker reachable | From the VPS, `curl -o /dev/null -w '%{http_code}' https://<worker>.workers.dev/` returns 200 |
-| ProxyIP usable | `loc` is the target country, `chatgpt` returns 200, and 3 consecutive re-tests agree |
-| Relay working | Every port yields a **distinct** `loc`, all `chatgpt` 200 |
-| Subscription | Node count = base + relay; all three groups non-empty |
-
-### 4.1 逐阶段验证命令 / Verification commands
-
-**中文**
-
-每一步都有可直接复制的 curl，按顺序跑，定位是哪一层坏了。完整命令集见 `docs/verification.md`。常用三条：
-
-```bash
-# 1. VPS 到 Worker 是否可达（在 VPS 上跑，不经过本地客户端）
-curl -o /dev/null -w '%{http_code}\n' https://<worker>.workers.dev/
-
-# 2. 某条 relay 链路落地国家（经对应 relay 端口走 socks5）
-curl -s -x socks5h://127.0.0.1:<relay_port> https://www.cloudflare.com/cdn-cgi/trace | grep -E '^(loc|colo)='
-
-# 3. 该出口能否开 ChatGPT（200 才算可用；403/401 即被地区封锁）
-curl -s -o /dev/null -w '%{http_code}\n' -x socks5h://127.0.0.1:<relay_port> https://chatgpt.com/
-```
-
-**English**
-
-Copy-pasteable curl for each stage, run in order to localize the broken layer. Full list in `docs/verification.md`. Common three:
-
-```bash
-# 1. VPS -> Worker reachability (on the VPS, not via local client)
-curl -o /dev/null -w '%{http_code}\n' https://<worker>.workers.dev/
-
-# 2. Exit country of a relay (via that relay's socks5 port)
-curl -s -x socks5h://127.0.0.1:<relay_port> https://www.cloudflare.com/cdn-cgi/trace | grep -E '^(loc|colo)='
-
-# 3. Can this exit open ChatGPT (200 usable; 403/401 = region blocked)
-curl -s -o /dev/null -w '%{http_code}\n' -x socks5h://127.0.0.1:<relay_port> https://chatgpt.com/
-```
-
----
-
-## 5. 故障对照表 / Failure table
-
-**中文**
+## 9. 故障对照表 / Failure table
 
 | 现象 | 最可能原因 | 处理 |
 | --- | --- | --- |
-| 所有节点 `000` 超时 | 本地 DNS 污染 | 改走 VPS relay，不要直连 Worker 域名 |
-| 能连但 `chatgpt` 403 | 出口在该封锁地区（常见 HK/SG 漂移） | 换 ProxyIP，实测 `loc` 后再采纳 |
-| 改 Worker 绑定报 10405 | 用了 JSON body | 改 `PATCH` + `multipart/form-data`，字段名 `settings` |
-| 某条 relay 出口和另一条重复 | ProxyIP 漂移 | 复测 `loc`，换 IP |
-| 订阅改完 5 分钟被还原 | 有 timer 在跑生成脚本 | 改**生成脚本**，不要改产物 |
+| 所有节点 `000` 超时 | 本地 DNS 污染 | 走 VPS relay，不直连 Worker 域名（专题 A） |
+| 能连但业务站 403 | 出口在封锁地区（HK/SG 漂移） | 换出口节点，实测 `loc` 后采纳 |
+| 改 Worker 绑定报 10405 | 用了 JSON body | 改 `PATCH` + `multipart/form-data`，字段 `settings` |
+| 两条 relay 出口重复 | ProxyIP 漂移 | 复测 `loc`，换 IP |
+| 订阅改完几分钟被还原 | 有 timer 重跑生成脚本 | 改生成脚本，不改产物 |
 | 本机测速全部异常 | TUN 全劫持，`--interface` 无效 | 到 VPS 侧测，或临时断开客户端 |
-| 测 ProxyIP 时 SSH 断开 | 并发实例过多导致 OOM | 分批测，每批 ≤4 |
+| 探测时 SSH 断开 | 并发实例过多 OOM | 分批，每批 ≤4 |
 
-**English**
+## 10. 环境兼容坑 / Environment pitfalls
 
-| Symptom | Most likely cause | Action |
-| --- | --- | --- |
-| All nodes time out (`000`) | Local DNS poisoning | Route through the VPS relay; never hit the Worker domain directly |
-| Connects but `chatgpt` 403 | Egress in a blocked region (HK/SG drift) | Swap ProxyIP after verifying `loc` |
-| Binding update returns 10405 | JSON body used | Use `PATCH` + `multipart/form-data`, field `settings` |
-| Two relays show the same country | ProxyIP drift | Re-verify `loc`, replace the IP |
-| Subscription reverts after ~5 min | A timer regenerates it | Edit the **generator script**, not the output |
-| Local speed tests are nonsense | TUN hijacks everything; `--interface` is useless | Test from the VPS, or disconnect the client |
-| SSH drops during ProxyIP probes | Too many concurrent instances → OOM | Probe in batches of ≤4 |
+- **CentOS 7 的 python3 是 3.6**，不支持 `capture_output=True`；改用 `stdout=PIPE, stderr=PIPE`。
+- **macOS 没有 `timeout` 命令**，用 `curl --max-time` 或 `gtimeout`。
+- TUN 全局模式下 `curl --interface en0` 失真，流量仍被劫持进 utun。
+- 单 Worker 免费额度 10 万请求/天，个人用量足够；不必为多出口开多个 Worker。
+- `proxyip.<country>.cmliussss.net` 解析真实国家 IP（可用）；`<country>.proxyip.cmliussss.net` 解析的全是 CF 自身 IP（不可用）。
 
----
+## 11. 专题参考资料 / Topic references
 
-## 6. 环境与兼容性坑 / Environment pitfalls
-
-**中文**
-
-- **CentOS 7 的 python3 是 3.6**，不支持 `subprocess.run(capture_output=True)`，会抛 `TypeError`。改用 `stdout=PIPE, stderr=PIPE`。
-- **macOS 没有 `timeout` 命令**，脚本里不要用。
-- **客户端处于 TUN 全局模式时，`curl --interface en0` 的结果全部失真**，因为流量仍被劫持到 utun。
-- 单 Worker 免费额度为 10 万请求/天，个人用量足够；**不必为「多出口」开多个 Worker**。
-- `proxyip.<country>.cmliussss.net` 解析出的是该国真实 IP（可用作 ProxyIP）；而 `<country>.proxyip.cmliussss.net` 解析出的全是 Cloudflare 自身 IP（**不能**用作 ProxyIP）。
-
-**English**
-
-- **Python 3.6 on CentOS 7** does not support `subprocess.run(capture_output=True)`; it raises `TypeError`. Use `stdout=PIPE, stderr=PIPE`.
-- **macOS has no `timeout` command** — don't use it in scripts.
-- **With the client in TUN/global mode, `curl --interface en0` is meaningless** — traffic is still hijacked into the utun.
-- A free Worker allows 100k requests/day, enough for personal use; **there is no need for multiple Workers to get multiple egress countries**.
-- `proxyip.<country>.cmliussss.net` resolves to real hosts in that country (usable as ProxyIP); `<country>.proxyip.cmliussss.net` resolves to Cloudflare's own IPs (**not** usable as ProxyIP).
-
----
-
-## 7. 安全与运维 / Security and operations
-
-**中文**
-
-- Cloudflare API Token 用完即删，或至少限定为 Workers Scripts: Edit 且设置过期时间。
-- 不要把 UUID、密码、真实 IP 提交进仓库。本仓库所有脚本均通过参数或环境变量注入。
-- ProxyIP 池会持续失效，**把它当作耗材**：定期重跑探测脚本，失败的就换掉。
-- 若把订阅服务暴露在公网，路径里放一段随机串，避免被扫描。
-
-**English**
-
-- Delete the Cloudflare API token after use, or at minimum scope it to Workers Scripts: Edit with an expiry.
-- Never commit UUIDs, passwords, or real IPs. All scripts here take them via arguments or environment variables.
-- The ProxyIP pool decays continuously — **treat it as consumable**: re-run the probe script periodically and replace failures.
-- If you expose the subscription endpoint publicly, put a random string in the path to avoid scanning.
-
----
-
-## 8. 客户端兼容矩阵 / Client compatibility
-
-**中文**
-
-不同内核对协议支持不一，选客户端前先核对：
-
-| 协议 | mihomo / Clash Verge Rev | sing-box | Shadowrocket | 原版 Clash Premium |
-| --- | --- | --- | --- | --- |
-| VLESS + Reality + Vision | ✅ | ✅ | ✅ | ❌ |
-| VLESS + WS + TLS | ✅ | ✅ | ✅ | ✅ |
-| Hysteria2 | ✅ | ✅ | ✅ | ❌ |
-| AnyTLS | ✅（较新内核） | ✅ | ✅ | ❌ |
-
-- 本仓库 `gen-sub.sh` 产出 mihomo/clash.meta 格式；sing-box 客户端可直接导入对应 VLESS/hy2 节点，anytls 需较新内核。
-- 出口国家由 **relay 端口**决定，与客户端内核无关；换内核不改变选路逻辑。
-
-**English**
-
-| Protocol | mihomo / Clash Verge Rev | sing-box | Shadowrocket | Vanilla Clash Premium |
-| --- | --- | --- | --- | --- |
-| VLESS + Reality + Vision | ✅ | ✅ | ✅ | ❌ |
-| VLESS + WS + TLS | ✅ | ✅ | ✅ | ✅ |
-| Hysteria2 | ✅ | ✅ | ✅ | ❌ |
-| AnyTLS | ✅ (recent core) | ✅ | ✅ | ❌ |
-
-- `gen-sub.sh` emits mihomo/clash.meta format; sing-box clients import the VLESS/hy2 nodes directly, AnyTLS needs a recent core.
-- Exit country is chosen by **relay port**, independent of the client core; switching cores does not change routing.
-
----
-
-## 9. 接入主代理体系 / Joining the main proxy setup
-
-**中文**
-
-本技能产出的 relay 节点可以并入你现有的代理编排，不必单独成网：
-
-1. **并入出口组**：把各国 relay 节点加入主体系的「GPT 专用 / 目标业务出口」组，组类型用 `fallback`，探测 URL 对齐业务域名（如 `https://chatgpt.com/`）。
-2. **组内顺序**：优先直连 VPS 出口 → 再加 relay 多国出口；relay 之间按可用度（`gpt=200`）排序。
-3. **不要把 relay 混进轻量聚合组**：港/美优选这类聚合组用轻量 204 探测即可，relay 是业务出口，探测目标应是业务站点。
-4. **端口对齐**：主体系引用的 relay 端口必须与 `setup-relay.sh` 的 `PORT_BASE` 顺序一致，否则会连到错误国家。
-5. **回写订阅**：relay 节点追加进主订阅生成脚本（不要手改订阅产物，否则定时任务会还原）。
-
-**English**
-
-Relay nodes produced here can be folded into your existing orchestration instead of standing alone:
-
-1. **Into an egress group**: add country relays to your "GPT-only / business egress" group, type `fallback`, probe URL aligned to the business domain (e.g. `https://chatgpt.com/`).
-2. **Group order**: direct VPS exits first, then multi-country relays; relays ordered by usability (`gpt=200`).
-3. **Keep relays out of lightweight aggregation groups**: HK/US preference groups use a light 204 probe; relays are business exits probed by the target site.
-4. **Port alignment**: relay ports referenced by the main setup must match `setup-relay.sh` `PORT_BASE` order, or you land in the wrong country.
-5. **Write back to the generator**: add relays to the main subscription generator (don't hand-edit the output, or a timer reverts it).
+- edgetunnel 上游：`cmliu/edgetunnel`
+- 端到端命令集：`docs/verification.md`
+- 踩坑详录：`docs/pitfalls.md`
+- 8 国样例：`examples/`

@@ -2,7 +2,9 @@
 
 按链路顺序逐层验证，定位是哪一层坏了。变量占位：`WORKER`、`UUID`、`RELAY_PORT`、`CF_HOST`、`PROXYIP`。
 
-Verify layer by layer along the chain. Placeholders: `WORKER`, `UUID`, `RELAY_PORT`, `CF_HOST`, `PROXYIP`.
+第 1–4 节为**专题 A**（CF Worker + ProxyIP 出口）链路；第 5–6 节订阅与业务终验通用。
+
+Verify layer by layer along the chain. Sections 1–4 are Topic A (CF Worker egress); sections 5–6 are generic subscription/business checks. Placeholders: `WORKER`, `UUID`, `RELAY_PORT`, `CF_HOST`, `PROXYIP`.
 
 ---
 
