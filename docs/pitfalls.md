@@ -42,6 +42,10 @@ curl -X PATCH \
 
 **EN** — ProxyIP exit countries drift (Anycast / unstable backends). Always measure `loc` + `colo` + `chatgpt` and re-test 2–3 times. Trust `gpt=200`, never the label.
 
+**延伸：客户端按节点名 / 地区码过滤不等于出口地区保证。** mihomo 等客户端的 `filter` / `exclude-filter` 只匹配节点名称，而名称里的地区码、中文地区名通常来自扫描时的 colo 映射；标注漂移、映射缺失或命名变更时，名字不含 `HKG` / “香港”的节点仍可能实际从香港出口。`filter` 是“只保留匹配”，且 Go RE2 不支持负向先行 `(?!...)`，无法直接写“不含某地区”；排除语义用 `exclude-filter`（需较新内核，旧客户端可能静默忽略，发布后要核对组成员）。要硬保证出口地区，让该业务只走地区确定的自有节点（固定 VPS / Reality 等），名称过滤仅作减少明显地区的辅助。过滤组绑定 http provider 后，provider 刷新会自动重新过滤，无需重启。
+
+**EN (client-side name filtering is not an egress guarantee).** `filter` / `exclude-filter` match node labels only, and labels come from colo mapping that drifts. A node whose name lacks `HKG` may still egress from Hong Kong. `filter` keeps matches and RE2 has no negative lookahead, so use `exclude-filter` to exclude a region on newer mihomo (older clients may silently ignore it — verify group members after deploy). For a hard region guarantee, route the business only through fixed self-hosted nodes; name filtering is best-effort. The filter re-applies automatically on provider refresh.
+
 ---
 
 ## [专题 A] 3. 本地直连 Worker 域名全部超时
