@@ -98,6 +98,19 @@ grep -E 'type: (select|url-test|fallback)' ./sub.yaml
 **通过标准 / Pass**：节点数与预期一致；`手动选择`(select)、`自动选择`(url-test)、`GPT 专用`(fallback) 三组都非空。
 Node count matches expectation; all three groups non-empty.
 
+**分发端点一致性 / Distribution endpoint parity**：本地 `sub.yaml` 正确不等于线上订阅已更新。若订阅经 Worker / CDN 分发，要带密钥拉取**线上端点**，按"节点名 → server/端口"配对逐项核对，不能只数节点数或只看构建产物；同时确认健康检查公开可达、无密钥被拒。
+A correct local `sub.yaml` does not mean the served subscription is updated. When a Worker/CDN distributes it, fetch the **live endpoint** with the key and compare each "name → server/port" mapping against the source — not just counts or build artifacts; also confirm the health route is public and keyless requests are rejected.
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' "https://<HOST>/health"        # 200
+curl -s -o /dev/null -w '%{http_code}\n' "https://<HOST>/<PATH>"          # 期望 403
+curl -s "https://<HOST>/<PATH>?key=<KEY>" | grep -E 'name:|server:' | head
+# 若返回 base64，先 base64 -d 再核对
+```
+
+客户端仍显示旧节点时，强制刷新 provider 或重新激活订阅（HTTP provider 有本地缓存，可能不随服务端即时更新）；偶发 `http=000` 多为本地代理瞬断，重试即可，不要误判为服务端故障。
+If the client still shows old nodes, force-refresh the provider or re-activate the subscription (HTTP providers cache locally and may not update immediately). An intermittent `http=000` is usually a local proxy blip — retry before blaming the server.
+
 ---
 
 ## 6. 业务侧终验 / Final business check
